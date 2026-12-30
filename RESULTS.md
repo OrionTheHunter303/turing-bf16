@@ -585,3 +585,16 @@ kohya sd-scripts v0.13.1, `sdxl_train_network.py` unchanged, Illustrious XL 2.0,
 The loss is the same step for step in all three (largest difference 0.0003). Train mode converts linear layers and attention only; the U-Net's convolutions still run forward and backward in native bf16, which is most of what is left.
 
 sd-scripts picks the layers to wrap by class name (`Linear`), so convert after `network.apply_to(...)`, then point each LoRA layer's saved `org_forward` at the converted layer: `lora.org_forward = TrainLinear.forward.__get__(lora.org_forward.__self__)`.
+
+### IndexTTS-2, speech (V100S)
+
+IndexTTS-2 at `d9e41aa`, PyTorch 2.8.0+cu126, loaded as usual; for bf16 the GPT stage was cast to bf16 and its autocast set to bf16 (its own switch only knows fp16). Three sentences, about 16 s of speech, one public sample voice. The card was shared with an idle ComfyUI that began a job during the runs, so the times are rough.
+
+| GPT stage | time | peak memory |
+|---|---|---|
+| fp32 | 36.7 s | 8.8 GB |
+| fp16 | 30.0 s | 6.8 GB |
+| bf16 | 56.3 s | 6.8 GB |
+| bf16 + `enable()` | 47.9 s | 7.5 GB |
+
+All twelve files transcribe word for word (Whisper large-v3-turbo). The GPT stage writes one token at a time (19,848 attention calls stayed native, 192 were routed), and the stage after it always runs in fp32, so there is little for the fork to convert.
