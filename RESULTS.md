@@ -536,3 +536,15 @@ Stand-in for the model above: an SDXL-shaped diffusers UNet with random weights 
 GPU time by kernel: the fp16 GEMM, attention and convolution kernels take the same time in both (about 41 ms GEMM, 64 ms attention). The extra 34 ms is the conversion around each operation: about 14 ms in this library's own kernels (row quantise, epilogue, head scale) and about 18 ms in elementwise passes of the convolution and attention paths. It is the price of leaving the program's tensors in bf16 between operations.
 
 Memory: the fp16 copy of every routed weight is cached beside the bf16 original, so routed weights take twice the room (2.5 GB -> 4.94 GB after one pass here).
+
+### ComfyUI forced to bf16 (V100S, autoload, no extension)
+
+Stock ComfyUI 0.47 with `--bf16-unet --bf16-vae --bf16-text-enc`, no custom nodes, models already loaded:
+
+| | autoload on | off |
+|---|---|---|
+| Illustrious SDXL picture | 19 s | 47 s |
+| Qwen-Image-Edit 2511, 4 steps | 79 s | 94 s |
+| Qwen-Image-2.1 Turbo | 78 s | 80 s |
+
+Pictures match (mean difference 0.2-0.3 of 255). ComfyUI reads the card's generation itself and, even when told to keep bf16 weights, casts the diffusion model's computation to fp32 ("manual cast: torch.float32") or fp16 (SDXL). So autoload only reaches the text encoder and VAE there; the diffusion model needs the ComfyUI extension, which tells ComfyUI that bf16 is fine (Qwen-Image-Edit: 23 s). A program that chooses its own precision from the card model needs such an adapter; one that simply computes in bf16 does not.
