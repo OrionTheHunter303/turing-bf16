@@ -571,3 +571,17 @@ Plain transformers code, no tbf16 code in the test script, empty card. Reading 1
 | Flan-T5-XL (2.85 B) | 2.81 s, 13.8 GB | 1.33 s, 7.9 GB | 3.31 s, 7.0 GB | 1.03 s, 12.2 GB |
 
 Four generated answers are word for word the same in all four modes for both sizes. Logits against fp32 (XL, spread 6.05): autoload 0.170, plain bf16 0.172, fp16 0.018. With transformers 5.17 fp16 did not overflow on either size, so this is not a case where fp16 fails.
+
+### LoRA training, SDXL family (V100S)
+
+kohya sd-scripts v0.13.1, `sdxl_train_network.py` unchanged, Illustrious XL 2.0, U-Net only, rank 32, batch 2, 1024 px, gradient checkpointing, `--sdpa`, 30 steps, same seed, eight pictures.
+
+| `--mixed_precision` | s/step | card peak |
+|---|---|---|
+| fp16 | 1.67 | 9.0 GB |
+| bf16 | 7.61 | 13.7 GB |
+| bf16 + `tbf16.convert(unet, train=True)` | 4.17 | 9.5 GB |
+
+The loss is the same step for step in all three (largest difference 0.0003). Train mode converts linear layers and attention only; the U-Net's convolutions still run forward and backward in native bf16, which is most of what is left.
+
+sd-scripts picks the layers to wrap by class name (`Linear`), so convert after `network.apply_to(...)`, then point each LoRA layer's saved `org_forward` at the converted layer: `lora.org_forward = TrainLinear.forward.__get__(lora.org_forward.__self__)`.
