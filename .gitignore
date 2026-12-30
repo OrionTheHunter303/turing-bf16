@@ -5,3 +5,4 @@ build/
 *.so
 results/raw/
 dist/
+.ext/

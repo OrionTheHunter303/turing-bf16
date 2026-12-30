@@ -28,6 +28,8 @@ class TuringBF16Mode(TorchFunctionMode):
         self.stats = {"linear": 0, "linear_native": 0, "sdpa": 0, "sdpa_native": 0}
 
     def _weight(self, w):
+        if w.is_inference():  # no version counter under torch.inference_mode(): convert every call
+            return prepare_weight(w.detach())
         hit = self._weights.get(w)
         if hit is None or hit[0] != w._version:
             hit = (w._version, *prepare_weight(w.detach()))

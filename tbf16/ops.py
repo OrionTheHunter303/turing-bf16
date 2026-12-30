@@ -113,6 +113,8 @@ class _RowCache:
         self.size, self.entries = size, []
 
     def get(self, x, t, make):
+        if x.is_inference():  # no version counter under torch.inference_mode(): cannot tell if x changed
+            return make()
         for ref, ver, tt, val in self.entries:
             if ref() is x and ver == x._version and tt == t:
                 return val

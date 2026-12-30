@@ -41,7 +41,13 @@ def _ldflags():
     return [f"-L{d}"]
 
 
-def _load(name, src):
+def _volta() -> bool:
+    """True if a visible GPU is older than sm_75 (Volta: sm_70, Xavier: sm_72)."""
+    import torch
+    return any(torch.cuda.get_device_capability(i) < (7, 5) for i in range(torch.cuda.device_count()))
+
+
+def _load(name, src, sm70=False):
     _cuda_home()
     bindir = os.path.dirname(sys.executable)  # ninja from the venv, even when it is not activated
     if bindir not in os.environ.get("PATH", "").split(os.pathsep):
@@ -51,6 +57,8 @@ def _load(name, src):
     # sm_75 SASS plus PTX, so the kernels also JIT on newer GPUs (convert(..., force=True)).
     flags = ["-O3", "-gencode=arch=compute_75,code=sm_75", "-gencode=arch=compute_75,code=compute_75",
              "--use_fast_math"]
+    if sm70:  # Volta cannot load sm_75 code ("no kernel image is available")
+        flags.insert(1, "-gencode=arch=compute_70,code=sm_70")
     # The source hash is part of the name: torch's cache decides by file mtimes, so an upgraded
     # or copied source can look older than a stale build and load the old kernels.
     digest = hashlib.sha1(path.read_bytes() + " ".join(flags).encode()).hexdigest()[:10]
@@ -61,7 +69,7 @@ def _load(name, src):
 def ext():
     global _mod
     if _mod is None:
-        _mod = _load("tbf16_ext", "small_kernels.cu")
+        _mod = _load("tbf16_ext", "small_kernels.cu", sm70=_volta())
     return _mod
 
 
@@ -98,6 +106,9 @@ def gemm_available() -> bool:
     if _gemm is not None:
         return True
     if _gemm_failed is not None or not available():
+        return False
+    if _volta():  # the fused kernel needs mma.m16n8k8 and ldmatrix (sm_75); Volta keeps the cuBLAS path
+        _gemm_failed = RuntimeError("fused GEMM needs sm_75")
         return False
     try:
         gemm_ext()
