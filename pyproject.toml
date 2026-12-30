@@ -1,7 +1,7 @@
 [project]
 name = "turing-bf16"
-version = "0.1.0"
-description = "Run bf16 PyTorch models on fp16 tensor cores (Turing: RTX 20xx, T4, Quadro RTX), with bf16 accuracy"
+version = "0.1.0.post1+volta"
+description = "Run bf16 PyTorch models on fp16 tensor cores (Turing: RTX 20xx, T4, Quadro RTX; Volta: V100), with bf16 accuracy"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]

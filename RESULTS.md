@@ -460,3 +460,53 @@ Reading it:
   measurement. When one GPU drops off the bus, CUDA renumbers the rest; pin by UUID.
 - `patch()` (TorchFunctionMode) is convenient but caches an fp16 copy of every weight
   and adds per-op Python overhead; `convert()` is the real path.
+
+## Volta: Tesla V100S (fork)
+
+One Tesla V100S-PCIE-32GB (sm_70, 150 W cap), torch 2.14.1+cu126, nvcc 12.9, driver 580.
+Small kernels built for sm_70; no fused GEMM (needs sm_75), so linear = quantize + cuBLAS fp16
+GEMM + epilogue.
+
+`python -m tbf16`: linear and attention rel err 1.70e-03; 4096^3 GEMM torch bf16 9.1 TFLOPS,
+tbf16 69.0 TFLOPS (7.6x).
+
+Linear, one call, ms (bf16 in, bf16 out; weight prepared once):
+
+| M x K -> N | fp16 GEMM | fp32 GEMM | bf16 GEMM | tbf16 | quantize x | epilogue | prepare_weight |
+|---|---|---|---|---|---|---|---|
+| 8192 x 3072 -> 3072 | 1.78 | 12.64 | 18.43 | 2.21 | 0.14 | 0.11 | 0.05 |
+| 8192 x 3072 -> 12288 | 11.65 | 53.97 | 74.29 | 15.35 | 0.23 | 0.63 | 0.30 |
+| 8192 x 12288 -> 3072 | 11.46 | 55.23 | 73.19 | 11.26 | 0.59 | 0.11 | 0.23 |
+| 4096 x 3072 -> 3072 | 0.96 | 6.67 | 10.36 | 1.21 | 0.08 | 0.07 | 0.06 |
+| 1024 x 3072 -> 3072 | 0.37 | 1.99 | 2.76 | 0.39 | 0.02 | 0.02 | 0.06 |
+| 256 x 3072 -> 3072 | 0.16 | 0.54 | 0.81 | 0.15 | 0.02 | 0.01 | 0.05 |
+
+tbf16 is at 75-100% of the bare fp16 GEMM, so a Volta fused kernel (mma.m8n8k4, no ldmatrix)
+was not written: it would have to beat cuBLAS (87 TFLOPS at 8192x3072x3072) to gain anything.
+
+Attention (tests.test_attention): fp16 SDPA 25-27 TFLOPS, tbf16 23-26 TFLOPS.
+Training ops (tests.test_autograd): linear fwd+bwd (8192, 6144, 2048) 8.1 -> 54.0 TFLOPS
+(6.65x); sdpa fwd+bwd causal H=16 S=4096 D=64 41.8 -> 9.0 ms, 4.80 -> 0.84 GB. No real
+fine-tune was run on Volta.
+
+Qwen-Image-Edit 2511 (fp8mixed file, Lightning 4-step LoRA) in ComfyUI 0.47 with
+`--fp16-unet`, 832x1216, one reference picture, through the ComfyUI-Turing-BF16 extension
+(`patch()` under inference_mode, so weights are converted on every call):
+
+| | s/step | s/picture, models loaded | picture |
+|---|---|---|---|
+| ComfyUI as it is (bf16 not offered on Volta: fp32) | 19.2 | 80 | reference |
+| bf16 forced, native | 24.3 | 99 | same figure, small background differences |
+| tbf16, CUDA kernels | 5.05 | 23 | as native bf16 |
+| tbf16, Triton fallback (no compiler) | 5.1 | 23 | pixel-identical to the CUDA kernels |
+
+Models ComfyUI already computes in fp16 (SDXL, Qwen-Image-2.1 with `--fp16-unet`) are not
+touched: pictures pixel-identical with the extension on and off.
+
+Negative results and bugs found on the way:
+- The Triton quantize kernel returned NaN for an all-zero row with the L1 target (scale
+  2^125 * 2^15 = inf, 0 * inf). Qwen-Image has such rows (padding tokens), and with
+  `TBF16_BACKEND=triton` every picture came out black, 14% "faster". Fixed by clamping the
+  scale's exponent as the CUDA kernel does; `tests.test_zero_rows` covers both backends.
+- `._version` raises on inference tensors; ComfyUI samples under `torch.inference_mode()`.
+- sm_75-only kernels fail on Volta with "no kernel image is available for execution".

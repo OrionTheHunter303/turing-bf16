@@ -37,16 +37,18 @@ def _cuda_ok(*ts):
 
 
 @triton.jit
-def _pow2_scale(amax):
-    # Exact power of two s with amax * s in [0.5, 1). Built from the exponent
-    # bits so it is exact (exp2/log2 are approximate on the GPU).
+def _pow2_scale(amax, T):
+    # Exact power of two s with amax * s in [2^(T-1), 2^T). Built from the exponent bits so it is
+    # exact (exp2/log2 are approximate on the GPU). The scale's own exponent is clamped like in
+    # csrc/small_kernels.cu: an all-zero row with T > 0 would otherwise get s = inf and 0 * inf = NaN.
     e = (amax.to(tl.int32, bitcast=True) >> 23) & 0xFF
     e = tl.minimum(tl.maximum(e, 1), 252)  # zero/denormal rows and inf/nan stay finite
-    return ((253 - e) << 23).to(tl.float32, bitcast=True)
+    se = tl.minimum(tl.maximum(253 + T - e, 1), 254)
+    return (se << 23).to(tl.float32, bitcast=True)
 
 
 @triton.jit
-def _quantize_rows_kernel(X, Y, S_INV, K, stride_x, stride_y, MUL, BLOCK: tl.constexpr, ONE_PASS: tl.constexpr,
+def _quantize_rows_kernel(X, Y, S_INV, K, stride_x, stride_y, T, BLOCK: tl.constexpr, ONE_PASS: tl.constexpr,
                           L1: tl.constexpr):
     row = tl.program_id(0)
     x_row = X + row.to(tl.int64) * stride_x
@@ -54,7 +56,7 @@ def _quantize_rows_kernel(X, Y, S_INV, K, stride_x, stride_y, MUL, BLOCK: tl.con
     if ONE_PASS:  # the whole row fits in registers: read it once
         offs = tl.arange(0, BLOCK)
         x = tl.load(x_row + offs, mask=offs < K, other=0.0).to(tl.float32)
-        s = _pow2_scale(tl.sum(tl.abs(x), 0) if L1 else tl.max(tl.abs(x), 0)) * MUL
+        s = _pow2_scale(tl.sum(tl.abs(x), 0) if L1 else tl.max(tl.abs(x), 0), T)
         tl.store(y_row + offs, (x * s).to(tl.float16), mask=offs < K)
         tl.store(S_INV + row, 1.0 / s)
         return
@@ -63,7 +65,7 @@ def _quantize_rows_kernel(X, Y, S_INV, K, stride_x, stride_y, MUL, BLOCK: tl.con
         offs = k + tl.arange(0, BLOCK)
         x = tl.load(x_row + offs, mask=offs < K, other=0.0).to(tl.float32)
         amax = amax + tl.abs(x) if L1 else tl.maximum(amax, tl.abs(x))
-    s = _pow2_scale(tl.sum(amax, 0) if L1 else tl.max(amax, 0)) * MUL
+    s = _pow2_scale(tl.sum(amax, 0) if L1 else tl.max(amax, 0), T)
     for k in range(0, K, BLOCK):
         offs = k + tl.arange(0, BLOCK)
         x = tl.load(x_row + offs, mask=offs < K, other=0.0).to(tl.float32)
@@ -83,7 +85,7 @@ def quantize_rows(x: torch.Tensor, target_exp: int = 0, l1: bool = False):
     one_pass = K <= 16384
     block = triton.next_power_of_2(K) if one_pass else 4096
     warps = max(4, min(16, block // 512))
-    _quantize_rows_kernel[(R,)](x, y, s_inv, K, x.stride(0), y.stride(0), 2.0 ** target_exp, BLOCK=block,
+    _quantize_rows_kernel[(R,)](x, y, s_inv, K, x.stride(0), y.stride(0), int(target_exp), BLOCK=block,
                                 ONE_PASS=one_pass, L1=l1,
                                 num_warps=warps)
     return y, s_inv

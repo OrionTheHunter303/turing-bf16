@@ -16,8 +16,8 @@ scales are powers of two built from exponent bits, never `exp2`/`log2` approxima
 | `tbf16/autograd.py` | training: `ScaledLinearFn`, `ScaledSDPAFn` (torch efficient-attention ops), `FP32LinearFn`, `quantize_cols` |
 | `tbf16/conv.py` | scaled Conv1d/2d/3d on fp16 cuDNN (inference) |
 | `tbf16/convert.py` | `convert(model, train=...)`, `Linear` (inference), `TrainLinear`, SDPA routing |
-| `tbf16/patch.py` | `patch()` TorchFunctionMode (convenience; caches an fp16 weight copy) |
-| `tbf16/csrc/*.cu` | CUDA kernels, JIT-built by `tbf16/_ext.py` for sm_75 |
+| `tbf16/patch.py` | `patch()` TorchFunctionMode (convenience; caches an fp16 weight copy) and `enable()`/`disable()` (process-wide) |
+| `tbf16/csrc/*.cu` | CUDA kernels, JIT-built by `tbf16/_ext.py` for sm_75, and for sm_70 when a Volta card is visible (no fused GEMM there) |
 | `tests/` | accuracy vs fp64 references (run on a GPU) |
 | `bench/` | speed benchmarks and end-to-end model runs |
 
@@ -27,12 +27,16 @@ scales are powers of two built from exponent bits, never `exp2`/`log2` approxima
   Autocast(bf16) silently turns fp16 GEMMs back into bf16; this has bitten us three times.
 - Training ops must keep tensors in `save_for_backward`, not on `ctx`, so activation
   checkpointing can drop and recompute them.
+- Never read `tensor._version` without checking `tensor.is_inference()`: it raises under
+  `torch.inference_mode()`. Inference tensors are not cached.
+- The Triton kernels are the fallback when nothing compiles: keep them equal to the CUDA ones
+  on edge inputs too (zero rows, denormals). `tests.test_zero_rows` runs both backends.
 - Never call `.item()`/`bool()` on GPU tensors in hot paths. The only allowed host sync is the
   attention-backward overflow check (`TBF16_ATTN_CHECK=0` disables it).
 - Host CPU launch overhead matters: Triton launches cost ~45 us on slow Xeons, so hot small
   kernels belong in `csrc/`.
 
-## Testing (needs a Turing GPU)
+## Testing (needs a Turing or Volta GPU)
 ```bash
 python -m tbf16                      # environment + quick correctness + speed
 python -m tests.test_ops             # linear: CUDA vs Triton backends, edge shapes, ranges
@@ -41,6 +45,9 @@ python -m tests.test_attention       # inference attention accuracy + speed
 python -m tests.test_autograd        # gradients vs fp64 (linear, attention, GQA, masks)
 python -m tests.test_conv            # scaled convs vs fp64
 python -m tests.test_sdpa_api        # SDPA keyword args, masks, strides, head dims
+python -m tests.test_inference_mode  # torch.inference_mode(): no version counters
+python -m tests.test_enable          # tbf16.enable(): threads, autocast, gradients stay native
+python -m tests.test_zero_rows       # zero/tiny rows on both backends
 python -m bench.e2e_diffusion --help # diffusers end to end (Wan2.1, Sana)
 python -m bench.linear               # GEMM TFLOPS per shape
 python -m bench.e2e_llm --ref        # HF LLM end to end (needs 2 GPUs for the fp32 reference)

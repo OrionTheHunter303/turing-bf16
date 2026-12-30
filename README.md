@@ -1,14 +1,22 @@
 # turing-bf16
 
 **Run bf16 models at fp16 tensor-core speed on GPUs that have no bf16 tensor cores**
-(Turing: RTX 2060–2080 Ti, TITAN RTX, Quadro RTX, Tesla T4). One line, no calibration,
-same accuracy as native bf16. Inference and training.
+(Turing: RTX 2060–2080 Ti, TITAN RTX, Quadro RTX, Tesla T4; Volta: Tesla V100/V100S, TITAN V).
+One line, no calibration, same accuracy as native bf16. Inference and training.
+
+> **This is a fork that adds Volta (V100) support**, `torch.inference_mode()` support, a
+> process-wide switch (`tbf16.enable()`) and a fix for all-zero rows in the Triton fallback.
+> Upstream: [tech-cosmos/turing-bf16](https://github.com/tech-cosmos/turing-bf16). On a Tesla
+> V100S: large matmuls 9.1 → **69 TFLOPS (7.6x)**; Qwen-Image-Edit 2511 in ComfyUI
+> 19.2 → **5.1 s/step (3.8x)** against ComfyUI's fp32 fallback. See [Volta](#volta-tesla-v100).
+> For ComfyUI there is a ready extension: ComfyUI-Turing-BF16.
 
 ```python
 import tbf16
 tbf16.convert(model)               # inference (transformers models, any nn.Module)
 tbf16.convert(pipe)                # diffusers pipelines
 tbf16.convert(model, train=True)   # training / LoRA fine-tuning
+tbf16.enable()                     # or: the whole program, no model in hand (inference)
 ```
 
 Compared with running the same bf16 model in plain PyTorch:
@@ -28,7 +36,9 @@ Full numbers, methods and negative results: [RESULTS.md](https://github.com/tech
 
 > Status: research code. Benchmarked on RTX 2080 Ti and Tesla T4 (sm_75) with torch 2.15 /
 > CUDA 13.2. The test suite also passes on an RTX A5000 and an A10G (Ampere, `force=True`), where
-> `convert()` is a no-op by default. Not yet tested on other Turing cards or V100. Linux only.
+> `convert()` is a no-op by default. This fork is also tested on a Tesla V100S (sm_70) with
+> torch 2.14.1+cu126 and nvcc 12.9: all tests pass on both backends. Not yet tested on other
+> Turing cards. Linux only.
 
 ## Why this exists
 
@@ -75,14 +85,15 @@ the output (relative error ~1.7e-3 against an fp64 reference in both cases). Two
 ## Install
 
 Requirements:
-- Linux and an NVIDIA Turing GPU.
+- Linux and an NVIDIA Turing or Volta GPU.
 - PyTorch with CUDA.
 - An `nvcc` whose **major** CUDA version matches PyTorch's, to build the small CUDA kernels on
   first use. Without it, tbf16 still works through Triton/torch fallbacks: correct, but
   slower for small batches.
 
 ```bash
-pip install turing-bf16
+pip install turing-bf16        # upstream release (Turing only)
+pip install .                  # this fork, from a clone (adds Volta)
 
 # nvcc matching your torch build, if you don't have a CUDA toolkit. For CUDA 13 builds of torch
 # (the PyPI default), pip wheels work; pin all three to torch's CUDA version:
@@ -168,6 +179,7 @@ are already on the GPU.
 | `tbf16.scaled_linear(x, w16, w_scale, bias=None)` | `x @ W^T + b` for bf16 `x`, inference. |
 | `tbf16.sdpa(q, k, v, attn_mask=None, is_causal=False, scale=None, enable_gqa=False)` | bf16 attention, inference. |
 | `tbf16.autograd.linear(x, w, b)`, `tbf16.autograd.sdpa(...)` | Differentiable versions. |
+| `tbf16.enable()`, `tbf16.disable()` | Process-wide switch for inference: patches `F.linear` and SDPA for every thread. |
 | `tbf16.patch()` | Context manager that intercepts `F.linear`/SDPA without converting the model. Convenient, but caches an extra fp16 copy of the weights. |
 | `python -m tbf16` | Self-check. |
 
@@ -177,6 +189,44 @@ Environment variables:
   sync.
 - `TBF16_MIN_DIM` (default 128): in train mode, linear layers smaller than this in either
   dimension run as fp32.
+
+## Volta (Tesla V100)
+
+Volta has fp16 tensor cores and no bf16 ones, like Turing, but it cannot load sm_75 code and
+lacks the two instructions the fused GEMM uses (`mma.m16n8k8`, `ldmatrix`). This fork builds
+the small kernels for sm_70 when a pre-Turing card is visible and skips the fused GEMM there;
+linear layers then run as quantize + cuBLAS fp16 GEMM + epilogue. Measured on a Tesla V100S
+(torch 2.14.1+cu126):
+
+| | fp32 | torch bf16 | tbf16 | bare fp16 GEMM |
+|---|---|---|---|---|
+| 4096^3 GEMM | | 9.1 TFLOPS | **69 TFLOPS** | |
+| Linear 8192 x 3072 -> 3072 | 12.6 ms | 18.4 ms | **2.2 ms** | 1.8 ms |
+| Linear 8192 x 3072 -> 12288 | 54.0 ms | 74.3 ms | **15.4 ms** | 11.7 ms |
+| Linear 8192 x 12288 -> 3072 | 55.2 ms | 73.2 ms | **11.3 ms** | 11.5 ms |
+| Linear fwd+bwd (8192, 6144, 2048) | | 8.1 TFLOPS | **54.0 TFLOPS (6.7x)** | |
+| Qwen-Image-Edit 2511, ComfyUI, 832x1216, s/step | 19.2 | 24.3 | **5.1 (3.8x vs fp32)** | |
+
+- The cuBLAS path already runs at 75–100% of a bare fp16 GEMM, so a Volta fused kernel would
+  gain little.
+- On Volta plain bf16 is slower than fp32, so programs such as ComfyUI fall back to fp32 there.
+  The comparison that matters is fp32 → tbf16.
+- CUDA 13 dropped Volta. Use a CUDA 12 build of PyTorch (`--index-url
+  https://download.pytorch.org/whl/cu126`) and, for the compiled kernels, a CUDA 12 toolkit.
+  Without a compiler the Triton fallback gave the same Qwen-Image picture at the same speed.
+- Training on Volta passes the gradient tests; no real fine-tune has been run on it.
+
+## The whole program at once: `tbf16.enable()`
+
+```python
+import tbf16
+tbf16.enable()     # returns False and does nothing on cards that are not Volta/Turing
+```
+From then on every bf16 `F.linear`/`nn.Linear` and `F.scaled_dot_product_attention` on CUDA
+runs on fp16 tensor cores, in any thread, under `no_grad`, `inference_mode` and
+`autocast(bfloat16)`. Calls that need gradients run natively (use `convert(model, train=True)`
+to train). The model must compute in bf16: a program that picks fp32 by itself on these cards
+has to be told to use bf16. `tbf16.disable()` undoes it.
 
 ## When to use it (and when not)
 
@@ -190,7 +240,7 @@ Environment variables:
 | Turing GPU, training a model that is known to be fp16-safe | fp16 AMP + GradScaler is still 1.4–1.6x faster than tbf16 at small batch. tbf16 gives bf16 semantics (no loss scaling, no skipped steps) at 1.5–2.6x native bf16. |
 | Ampere, Ada, Hopper, Blackwell (RTX 30xx+, A100, H100, ...) | Not needed. `convert` is a no-op there. |
 | GTX 16xx (Turing without tensor cores), Pascal or older | Not useful; untested. |
-| V100 (Volta, fp16 tensor cores) | Probably works; untested. |
+| V100 / V100S / TITAN V (Volta, fp16 tensor cores) | **Use tbf16** (this fork). The baseline there is usually fp32, since native bf16 is slower than fp32 on Volta. |
 
 ## For AI coding agents
 
@@ -211,7 +261,8 @@ If a user asks you to run a bf16 model on a Turing GPU (RTX 20xx, T4, Quadro RTX
 To change the library itself, read [AGENTS.md](https://github.com/tech-cosmos/turing-bf16/blob/main/AGENTS.md).
 
 ## Limitations
-- **Tested on one GPU model.** Only an RTX 2080 Ti, with torch 2.15 / CUDA 13.2, has been tested.
+- **Tested on few GPU models.** Upstream: an RTX 2080 Ti with torch 2.15 / CUDA 13.2. This fork: a Tesla V100S with torch 2.14.1 / CUDA 12.6.
+- **Under `torch.inference_mode()` nothing is cached** (tensors there have no version counter), so `patch()` and `enable()` convert the weight on every call: 0.05–0.3 ms for a 3072-wide layer.
 - **Linear, Conv and SDPA only.** Eager-mode attention and custom matmuls
   (`torch.matmul`/`einsum` in model code) run natively. Convs are inference only, and depthwise
   convs are slightly slower than native (still converted, because native can fail outright).
