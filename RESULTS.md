@@ -560,3 +560,14 @@ Qwen2.5-1.5B-Instruct (weights stored in bf16), loaded the model card's way with
 | peak memory | 5.4 GB | 10.7 GB | 5.4 GB | 15.5 GB |
 
 Last-token logits against fp32: mean difference 0.017 with autoload, 0.020 plain bf16, 0.003 fp16 (spread 1.8). Writing one token at a time is too little work per call to route (78,408 linear calls stayed native, 1,180 were routed); it is limited by the CPU, varied between rounds (fp32 gave 30.5 in another), and came out about 14% slower with autoload in this round: the cost of checking each small call.
+
+### Flan-T5 in bf16 (V100S, autoload)
+
+Plain transformers code, no tbf16 code in the test script, empty card. Reading 16 x 512 tokens through encoder and one decoder step:
+
+| | fp32 | fp16 | plain bf16 | bf16, autoload on |
+|---|---|---|---|---|
+| Flan-T5-Large (0.78 B) | 0.95 s, 4.7 GB | 0.46 s, 2.6 GB | 0.99 s, 2.4 GB | 0.43 s, 3.8 GB |
+| Flan-T5-XL (2.85 B) | 2.81 s, 13.8 GB | 1.33 s, 7.9 GB | 3.31 s, 7.0 GB | 1.03 s, 12.2 GB |
+
+Four generated answers are word for word the same in all four modes for both sizes. Logits against fp32 (XL, spread 6.05): autoload 0.170, plain bf16 0.172, fp16 0.018. With transformers 5.17 fp16 did not overflow on either size, so this is not a case where fp16 fails.
