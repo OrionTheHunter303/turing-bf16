@@ -548,3 +548,15 @@ Stock ComfyUI 0.47 with `--bf16-unet --bf16-vae --bf16-text-enc`, no custom node
 | Qwen-Image-2.1 Turbo | 78 s | 80 s |
 
 Pictures match (mean difference 0.2-0.3 of 255). ComfyUI reads the card's generation itself and, even when told to keep bf16 weights, casts the diffusion model's computation to fp32 ("manual cast: torch.float32") or fp16 (SDXL). So autoload only reaches the text encoder and VAE there; the diffusion model needs the ComfyUI extension, which tells ComfyUI that bf16 is fine (Qwen-Image-Edit: 23 s). A program that chooses its own precision from the card model needs such an adapter; one that simply computes in bf16 does not.
+
+### A bf16 language model outside ComfyUI (V100S, autoload)
+
+Qwen2.5-1.5B-Instruct (weights stored in bf16), loaded the model card's way with transformers (`torch_dtype="auto"`); the test script contains no tbf16 code.
+
+| | plain bf16 | bf16, autoload on | fp16 |
+|---|---|---|---|
+| read 8 x 1024 tokens | 7.44 s | 0.73 s | 1.17 s |
+| write 200 tokens, one at a time | 18.4 tokens/s | 19.1 | 18.9 |
+| peak memory | 5.4 GB | 10.7 GB | 5.4 GB |
+
+Last-token logits differ from plain bf16 by 0.02 on average (spread 1.8), the same as fp16 does. Writing one token at a time is too little work per call to route (78,408 linear calls stayed native, 1,180 were routed) and is not slower.
