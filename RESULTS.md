@@ -522,3 +522,17 @@ The ComfyUI See-through plugin computes in bf16 and was not changed. 1280 px, 30
 | bf16, autoload off | out of memory after 15 s | 32 GB |
 
 The previews of the first two differ by 2.2/255 on average.
+
+### Where the remaining gap to fp16 comes from (V100S)
+
+Stand-in for the model above: an SDXL-shaped diffusers UNet with random weights (1.3 B parameters), one forward at latent 160, compiled kernels.
+
+| | time | |
+|---|---|---|
+| plain bf16 | 1.177 s | |
+| bf16 through `enable()` | 0.235 s | 1.17x fp16 |
+| fp16 | 0.201 s | |
+
+GPU time by kernel: the fp16 GEMM, attention and convolution kernels take the same time in both (about 41 ms GEMM, 64 ms attention). The extra 34 ms is the conversion around each operation: about 14 ms in this library's own kernels (row quantise, epilogue, head scale) and about 18 ms in elementwise passes of the convolution and attention paths. It is the price of leaving the program's tensors in bf16 between operations.
+
+Memory: the fp16 copy of every routed weight is cached beside the bf16 original, so routed weights take twice the room (2.5 GB -> 4.94 GB after one pass here).
