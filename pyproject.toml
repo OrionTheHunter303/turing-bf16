@@ -30,8 +30,11 @@ Results = "https://github.com/tech-cosmos/turing-bf16/blob/main/RESULTS.md"
 requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
+[tool.setuptools]
+py-modules = ["tbf16_autoload"]
+
 [tool.setuptools.packages.find]
-include = ["tbf16*"]
+include = ["tbf16", "tbf16.*"]
 
 [tool.setuptools.package-data]
 tbf16 = ["csrc/*.cu"]

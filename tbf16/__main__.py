@@ -5,7 +5,35 @@ import time
 import torch
 
 
+PTH = "tbf16_autoload.pth"
+
+
+def autoload(arg):
+    """--autoload on|off|status: the .pth file that makes every program of this environment
+    call tbf16.enable() when it first uses the GPU (see tbf16_autoload.py)."""
+    import os
+    import sysconfig
+    path = os.path.join(sysconfig.get_paths()["purelib"], PTH)
+    if arg == "on":
+        import tbf16_autoload  # must be importable, or every interpreter start would print an error
+        with open(path, "w") as f:
+            f.write("import tbf16_autoload\n")
+        print(f"autoload on: {path}\nEvery program in this environment now calls tbf16.enable() at its first GPU use. "
+              "TBF16_AUTO=0 skips it for one process.")
+    elif arg == "off":
+        if os.path.exists(path):
+            os.remove(path)
+        print("autoload off")
+    elif arg == "status":
+        print(f"autoload {'on' if os.path.exists(path) else 'off'} ({path})")
+    else:
+        print("usage: python -m tbf16 --autoload on|off|status"); return 2
+    return 0
+
+
 def main():
+    if len(sys.argv) > 1 and sys.argv[1] == "--autoload":
+        return autoload(sys.argv[2] if len(sys.argv) > 2 else "")
     import tbf16 as _t
     print(f"tbf16 {_t.__version__}, torch {torch.__version__}, CUDA {torch.version.cuda}")
     if not torch.cuda.is_available():

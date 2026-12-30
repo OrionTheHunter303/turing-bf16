@@ -101,3 +101,36 @@ def convert_conv(conv: nn.Module):
                              and conv.groups == 1)
     conv.__class__ = _scaled_class(type(conv))
     return conv
+
+
+def prepare_conv_weight(w: torch.Tensor):
+    """bf16 conv weight (O, C/g, *k) -> (fp16 weight, fp32 (O,) scales, target exponent)."""
+    O, K = w.shape[0], w[0].numel()
+    w16, ws = prepare_weight(w.reshape(O, K))
+    return w16.view_as(w), ws, _target_exp(K)
+
+
+def _all(v, value):
+    return v == value if isinstance(v, int) else all(i == value for i in v)
+
+
+@torch.autocast("cuda", enabled=False)
+def scaled_conv(x, w16, ws, t, bias=None, stride=1, padding=0, dilation=1, groups=1):
+    """F.conv{1,2,3}d for a batched bf16 input and a weight from prepare_conv_weight. Returns bf16."""
+    nd = x.dim() - 2
+    O = w16.shape[0]
+    if (groups == 1 and w16[0, 0].numel() == 1 and _all(stride, 1)
+            and (padding == "valid" or not isinstance(padding, str) and _all(padding, 0))):
+        return scaled_linear(x.movedim(1, -1), w16.view(O, -1), ws, bias).movedim(-1, 1)
+    B = x.shape[0]
+    amax = torch.linalg.vector_norm(x, float("inf"), dim=tuple(range(1, x.dim())))
+    e = _pow2_exponent(amax) - t
+    one = torch.ones_like(amax, dtype=torch.float32)
+    x16 = torch.empty_like(x, dtype=torch.float16)
+    torch.mul(x, torch.ldexp(one, -e).view((B,) + (1,) * (nd + 1)), out=x16)  # exact power-of-two scale
+    y16 = _CONV[nd](x16, w16, None, stride, padding, dilation, groups)
+    scale = (torch.ldexp(one, e)[:, None] * ws[None, :]).view((B, O) + (1,) * nd)
+    out = torch.empty_like(y16, dtype=torch.bfloat16)
+    if bias is None:
+        return torch.mul(y16, scale, out=out)
+    return torch.addcmul(bias.detach().view((1, O) + (1,) * nd), y16, scale, out=out)

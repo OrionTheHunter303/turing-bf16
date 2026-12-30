@@ -220,3 +220,30 @@ def small_m_linear(x2: torch.Tensor, w16: torch.Tensor, w_sinv: torch.Tensor, bi
                                            x2.stride(0), w16.stride(0), out.stride(0), HAS_BIAS=bias is not None,
                                            BM=BM, BN=BN, BK=BK, num_warps=warps)
     return out
+
+
+_bmm = torch.bmm
+# Epilogue of a batched matmul: fp32 temporaries are kept below this many elements.
+_MATMUL_CHUNK = 1 << 26
+
+
+@torch.autocast("cuda", enabled=False)
+def scaled_matmul(a: torch.Tensor, b: torch.Tensor):
+    """a @ b for two bf16 tensors with at least 2 dims each (torch.matmul broadcasting). Rows of
+    a are scaled by their L1 norm and columns of b by their max, both exact powers of two, so
+    the fp16 GEMM cannot overflow; the scales are undone on the fp32-accumulated result."""
+    K, N = a.shape[-1], b.shape[-1]
+    if b.dim() == 2:  # one right-hand matrix for every row of a: the linear path
+        return scaled_linear(a, *quantize_rows(b.t().contiguous(), _target_exp(K)))
+    batch = torch.broadcast_shapes(a.shape[:-2], b.shape[:-2])
+    M = a.shape[-2]
+    x16, xs = quantize_rows(a.expand(*batch, M, K).reshape(-1, K).contiguous(), L1_TARGET, True)
+    w16, ws = quantize_rows(b.expand(*batch, K, N).transpose(-1, -2).reshape(-1, K).contiguous(), _target_exp(K))
+    Bt = x16.shape[0] // M
+    x16, w16, xs, ws = x16.view(Bt, M, K), w16.view(Bt, N, K), xs.view(Bt, M, 1), ws.view(Bt, 1, N)
+    out = torch.empty((Bt, M, N), device=a.device, dtype=torch.bfloat16)
+    step = max(1, _MATMUL_CHUNK // (M * N))
+    for i in range(0, Bt, step):
+        c = _bmm(x16[i:i + step], w16[i:i + step].transpose(1, 2)).float()  # fp16 tensor cores, fp32 accumulate
+        out[i:i + step] = c.mul_(xs[i:i + step]).mul_(ws[i:i + step])
+    return out.view(*batch, M, N)
