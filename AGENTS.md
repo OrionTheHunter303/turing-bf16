@@ -18,6 +18,7 @@ scales are powers of two built from exponent bits, never `exp2`/`log2` approxima
 | `tbf16/convert.py` | `convert(model, train=...)`, `Linear` (inference), `TrainLinear`, SDPA routing |
 | `tbf16/patch.py` | `patch()` TorchFunctionMode (convenience; caches an fp16 weight copy) and `enable()`/`disable()` (process-wide) |
 | `tbf16/csrc/*.cu` | CUDA kernels, JIT-built by `tbf16/_ext.py` for sm_75, and for sm_70 when a Volta card is visible (no fused GEMM there) |
+| `tbf16_autoload.py` | top-level module the `.pth` file imports: queues `enable()` for torch's first CUDA init; must stay free of heavy imports |
 | `tests/` | accuracy vs fp64 references (run on a GPU) |
 | `bench/` | speed benchmarks and end-to-end model runs |
 
@@ -48,6 +49,9 @@ python -m tests.test_sdpa_api        # SDPA keyword args, masks, strides, head d
 python -m tests.test_inference_mode  # torch.inference_mode(): no version counters
 python -m tests.test_enable          # tbf16.enable(): threads, autocast, gradients stay native
 python -m tests.test_zero_rows       # zero/tiny rows on both backends
+python -m tests.test_matmul          # torch.matmul / @ / bmm / mm routing, cut-offs
+python -m tests.test_conv_functional # nn.Conv*d through enable() and patch()
+python -m tests.test_autoload        # the .pth hook, in fresh interpreters
 python -m bench.e2e_diffusion --help # diffusers end to end (Wan2.1, Sana)
 python -m bench.linear               # GEMM TFLOPS per shape
 python -m bench.e2e_llm --ref        # HF LLM end to end (needs 2 GPUs for the fp32 reference)

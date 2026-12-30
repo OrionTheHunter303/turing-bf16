@@ -5,7 +5,9 @@
 One line, no calibration, same accuracy as native bf16. Inference and training.
 
 > **This is a fork that adds Volta (V100) support**, `torch.inference_mode()` support, a
-> process-wide switch (`tbf16.enable()`) and a fix for all-zero rows in the Triton fallback.
+> process-wide switch (`tbf16.enable()`, also for convolutions and matrix products), an
+> autoload that switches it on in every program of a Python environment
+> (`python -m tbf16 --autoload on`), and a fix for all-zero rows in the Triton fallback.
 > Upstream: [tech-cosmos/turing-bf16](https://github.com/tech-cosmos/turing-bf16). On a Tesla
 > V100S: large matmuls 9.1 → **69 TFLOPS (7.6x)**; Qwen-Image-Edit 2511 in ComfyUI
 > 19.2 → **5.1 s/step (3.8x)** against ComfyUI's fp32 fallback. See [Volta](#volta-tesla-v100).
@@ -179,7 +181,10 @@ are already on the GPU.
 | `tbf16.scaled_linear(x, w16, w_scale, bias=None)` | `x @ W^T + b` for bf16 `x`, inference. |
 | `tbf16.sdpa(q, k, v, attn_mask=None, is_causal=False, scale=None, enable_gqa=False)` | bf16 attention, inference. |
 | `tbf16.autograd.linear(x, w, b)`, `tbf16.autograd.sdpa(...)` | Differentiable versions. |
-| `tbf16.enable()`, `tbf16.disable()` | Process-wide switch for inference: patches `F.linear` and SDPA for every thread. |
+| `tbf16.enable()`, `tbf16.disable()`, `tbf16.enabled()` | Process-wide switch for inference: linear, SDPA, convs and matrix products, every thread. |
+| `tbf16.scaled_matmul(a, b)` | `a @ b` for two bf16 tensors (torch.matmul broadcasting). |
+| `tbf16.scaled_conv(x, *tbf16.prepare_conv_weight(w), bias, stride, padding, dilation, groups)` | Functional bf16 conv. |
+| `python -m tbf16 --autoload on\|off\|status` | `enable()` by itself in every program of this environment. |
 | `tbf16.patch()` | Context manager that intercepts `F.linear`/SDPA without converting the model. Convenient, but caches an extra fp16 copy of the weights. |
 | `python -m tbf16` | Self-check. |
 
@@ -222,11 +227,35 @@ linear layers then run as quantize + cuBLAS fp16 GEMM + epilogue. Measured on a 
 import tbf16
 tbf16.enable()     # returns False and does nothing on cards that are not Volta/Turing
 ```
-From then on every bf16 `F.linear`/`nn.Linear` and `F.scaled_dot_product_attention` on CUDA
-runs on fp16 tensor cores, in any thread, under `no_grad`, `inference_mode` and
-`autocast(bfloat16)`. Calls that need gradients run natively (use `convert(model, train=True)`
-to train). The model must compute in bf16: a program that picks fp32 by itself on these cards
-has to be told to use bf16. `tbf16.disable()` undoes it.
+From then on, on CUDA and in any thread, these run on fp16 tensor cores when their inputs are
+bf16 (also under `no_grad`, `inference_mode` and `autocast(bfloat16)`):
+
+| Call | Notes |
+|---|---|
+| `F.linear` / `nn.Linear` | two rows or more |
+| `F.scaled_dot_product_attention` | 4D, head dim <= 256, 16 query rows or more |
+| `F.conv1d/2d/3d` / `nn.Conv*d` | batched input; 1x1 convs take the linear path |
+| `torch.matmul`, `@`, `bmm`, `mm` (functions and Tensor methods) | only where it pays: inner dimension >= 512 for batched products, K*N >= 2^15 for a single right-hand matrix |
+
+Everything else (element-wise maths, norms, softmax, `einsum`, transposed convs) runs in
+native bf16, which needs no tensor cores. Calls that need gradients run natively (use
+`convert(model, train=True)` to train). `tbf16.disable()` undoes it.
+
+The model must compute in bf16. A program that picks fp32 by itself on these cards (ComfyUI
+does) has to be told to use bf16; for ComfyUI that is the ComfyUI-Turing-BF16 extension.
+
+## No code at all: autoload
+
+```bash
+python -m tbf16 --autoload on       # off | status
+```
+writes a one-line `.pth` file into this environment's site-packages. From then on every
+program started with this Python calls `tbf16.enable()` by itself the moment torch first
+initialises CUDA. Before that nothing but a 100-line module is imported, so programs that
+never use the GPU are not slowed down, and on cards that are not Volta/Turing nothing is
+changed. `TBF16_AUTO=0` skips it for one process; `TBF16_AUTO_VERBOSE=1` prints what it did.
+It is opt-in on purpose: a package should not change how torch computes just by being
+installed.
 
 ## When to use it (and when not)
 

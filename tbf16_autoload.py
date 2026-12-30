@@ -48,13 +48,19 @@ def _torch_ready(torch):
 
 
 class _Finder(importlib.abc.MetaPathFinder):
-    """Lets the normal machinery import `torch`, then calls _torch_ready once."""
+    """Lets the normal machinery import `torch`, then calls _torch_ready once. It stays on
+    sys.meta_path until torch has really been executed: programs also call
+    importlib.util.find_spec("torch") just to look (ComfyUI does, to read the version), and
+    the spec of such a lookup is thrown away."""
 
     def find_spec(self, fullname, path=None, target=None):
-        if fullname != "torch":
+        if fullname != "torch" or getattr(self, "_busy", False):
             return None
-        sys.meta_path.remove(self)
-        spec = importlib.util.find_spec("torch")
+        self._busy = True
+        try:
+            spec = importlib.util.find_spec("torch")
+        finally:
+            self._busy = False
         if spec is None or spec.loader is None:
             return None
         loader, exec_module = spec.loader, spec.loader.exec_module
@@ -62,7 +68,9 @@ class _Finder(importlib.abc.MetaPathFinder):
         def exec_and_hook(module):
             loader.exec_module = exec_module
             exec_module(module)
-            _torch_ready(module)
+            if self in sys.meta_path:
+                sys.meta_path.remove(self)
+                _torch_ready(module)
 
         loader.exec_module = exec_and_hook
         return spec
