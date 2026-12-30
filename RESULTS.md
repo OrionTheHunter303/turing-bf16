@@ -551,12 +551,12 @@ Pictures match (mean difference 0.2-0.3 of 255). ComfyUI reads the card's genera
 
 ### A bf16 language model outside ComfyUI (V100S, autoload)
 
-Qwen2.5-1.5B-Instruct (weights stored in bf16), loaded the model card's way with transformers (`torch_dtype="auto"`); the test script contains no tbf16 code.
+Qwen2.5-1.5B-Instruct (weights stored in bf16), loaded the model card's way with transformers (`torch_dtype="auto"`); the test script contains no tbf16 code. Four runs back to back on an otherwise empty card:
 
-| | plain bf16 | bf16, autoload on | fp16 |
-|---|---|---|---|
-| read 8 x 1024 tokens | 7.44 s | 0.73 s | 1.17 s |
-| write 200 tokens, one at a time | 18.4 tokens/s | 19.1 | 18.9 |
-| peak memory | 5.4 GB | 10.7 GB | 5.4 GB |
+| | plain bf16 | bf16, autoload on | fp16 | fp32 |
+|---|---|---|---|---|
+| read 8 x 1024 tokens | 3.45 s | 0.67 s | 0.63 s | 2.64 s |
+| write 200 tokens, one at a time | 23.9 tokens/s | 20.6 | 30.0 | 24.3 |
+| peak memory | 5.4 GB | 10.7 GB | 5.4 GB | 15.5 GB |
 
-Last-token logits differ from plain bf16 by 0.02 on average (spread 1.8), the same as fp16 does. Writing one token at a time is too little work per call to route (78,408 linear calls stayed native, 1,180 were routed) and is not slower.
+Last-token logits against fp32: mean difference 0.017 with autoload, 0.020 plain bf16, 0.003 fp16 (spread 1.8). Writing one token at a time is too little work per call to route (78,408 linear calls stayed native, 1,180 were routed); it is limited by the CPU, varied between rounds (fp32 gave 30.5 in another), and came out about 14% slower with autoload in this round: the cost of checking each small call.
