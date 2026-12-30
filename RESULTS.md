@@ -510,3 +510,15 @@ Negative results and bugs found on the way:
   scale's exponent as the CUDA kernel does; `tests.test_zero_rows` covers both backends.
 - `._version` raises on inference tensors; ComfyUI samples under `torch.inference_mode()`.
 - sm_75-only kernels fail on Volta with "no kernel image is available for execution".
+
+### Whole program, unmodified: See-through layer diffusion (V100S, autoload)
+
+The ComfyUI See-through plugin computes in bf16 and was not changed. 1280 px, 30 steps, same picture and seed, card to itself:
+
+| run | time | card peak |
+|---|---|---|
+| bf16, autoload on (fallback kernels) | 515 s | 15.3 GB |
+| plugin hand-edited to fp16 | 424 s | 14.4 GB |
+| bf16, autoload off | out of memory after 15 s | 32 GB |
+
+The previews of the first two differ by 2.2/255 on average.
