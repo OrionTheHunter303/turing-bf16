@@ -166,31 +166,99 @@ def patch(min_rows=MIN_ROWS):
 
 
 # ---- process-wide switch -------------------------------------------------------------------
+import os
+import time
+
+# What enable() did: calls routed to fp16 tensor cores and bf16 CUDA calls left native, per kind.
+# With TBF16_PROFILE=1 every such call is also timed (with a GPU sync, so the program gets
+# slower): the way to see where a bf16 program spends its time on these cards.
+_PROFILE = os.environ.get("TBF16_PROFILE") == "1"
+_stats = {}
+
+
+def _count(kind, routed, t0=None):
+    s = _stats.setdefault(kind, {"routed": 0, "native": 0, "routed_s": 0.0, "native_s": 0.0})
+    s["routed" if routed else "native"] += 1
+    if t0 is not None:
+        torch.cuda.synchronize()
+        s["routed_s" if routed else "native_s"] += time.perf_counter() - t0
+
+
+def _t0():
+    if _PROFILE:
+        torch.cuda.synchronize()
+        return time.perf_counter()
+    return None
+
+
+def _is_bf16(*ts):
+    return any(isinstance(t, torch.Tensor) and t.is_cuda and t.dtype == torch.bfloat16 for t in ts)
+
+
+def stats(reset: bool = False):
+    """{kind: {routed, native, routed_s, native_s}} since enable(): bf16 CUDA calls that went to
+    fp16 tensor cores and those left native (too small, gradients needed, unsupported shape).
+    Times are filled only with TBF16_PROFILE=1."""
+    out = {k: dict(v) for k, v in _stats.items()}
+    if reset:
+        _stats.clear()
+    return out
+
+
 _enabled = False
 _weights = _Cache(prepare_weight)
 _conv_weights = _Cache(prepare_conv_weight)
 
 
 def _linear(input, weight, bias=None):
+    t0 = _t0()
     out = _route_linear(input, weight, bias, _weights)
-    return _N["linear"](input, weight, bias) if out is NotImplemented else out
+    if out is NotImplemented:
+        out = _N["linear"](input, weight, bias)
+        if _is_bf16(input):
+            _count("linear", False, t0)
+        return out
+    _count("linear", True, t0)
+    return out
+
+
+def _sdpa_counted(query, key, value, *args, **kwargs):
+    from .convert import _sdpa, _sdpa_routes
+    t0 = _t0()
+    routed = _sdpa_routes(query, key, value)
+    out = _sdpa(query, key, value, *args, **kwargs)
+    if routed or _is_bf16(query):
+        _count("sdpa", routed, t0)
+    return out
 
 
 def _make_conv(native):
     def conv(*args, **kwargs):
+        t0 = _t0()
         out = _route_conv(*_conv_args(args, kwargs), _conv_weights)
-        return native(*args, **kwargs) if out is NotImplemented else out
+        if out is NotImplemented:
+            out = native(*args, **kwargs)
+            if _is_bf16(*args[:1]) or _is_bf16(kwargs.get("input")):
+                _count("conv", False, t0)
+            return out
+        _count("conv", True, t0)
+        return out
     conv.__name__ = conv.__qualname__ = native.__name__
     return conv
 
 
 def _make_matmul(native, name):
     def matmul(*args, **kwargs):
+        t0 = _t0()
         if len(args) == 2 and not kwargs:
             out = _route_matmul(args[0], args[1])
             if out is not NotImplemented:
+                _count("matmul", True, t0)
                 return out
-        return native(*args, **kwargs)
+        out = native(*args, **kwargs)
+        if _is_bf16(*args[:2]):
+            _count("matmul", False, t0)
+        return out
     matmul.__name__ = matmul.__qualname__ = name
     return matmul
 
@@ -205,12 +273,12 @@ def enable(force: bool = False) -> bool:
     `python -m tbf16 --autoload on` makes every program in this Python environment do this by
     itself when it first uses the GPU."""
     global _enabled
-    from .convert import _sdpa, is_supported_gpu
+    from .convert import is_supported_gpu
     if not force and not is_supported_gpu():
         return False
     if not _enabled:
         F.linear = _linear
-        F.scaled_dot_product_attention = _sdpa
+        F.scaled_dot_product_attention = _sdpa_counted
         for n in ("conv1d", "conv2d", "conv3d"):
             setattr(F, n, _make_conv(_N[n]))
         for n in ("matmul", "bmm", "mm"):

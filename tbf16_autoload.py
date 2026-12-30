@@ -7,7 +7,9 @@ CUDA; only then is tbf16 imported and `tbf16.enable()` called, which does nothin
 card is Volta or Turing (fp16 tensor cores, no bf16 ones). Programs that never touch the GPU
 pay nothing.
 
-TBF16_AUTO=0 switches it off for one process; TBF16_AUTO_VERBOSE=1 prints what it did.
+TBF16_AUTO=0 switches it off for one process; TBF16_AUTO_VERBOSE=1 prints what it did;
+TBF16_STATS=1 prints at exit how many bf16 calls went to tensor cores and how many stayed
+native (with TBF16_PROFILE=1 also the time in each).
 `python -m tbf16 --autoload off` removes the .pth file.
 """
 import importlib.abc
@@ -32,6 +34,16 @@ def _enable():
     except Exception as e:  # never break the host program
         state = f"failed: {type(e).__name__}: {e}"
     _say(state)
+    if state == "enabled" and os.environ.get("TBF16_STATS"):
+        import atexit
+        atexit.register(_report)
+
+
+def _report():
+    import tbf16
+    for kind, s in sorted(tbf16.stats().items()):
+        print(f"[tbf16] {kind:7s} routed {s['routed']:7d} ({s['routed_s']:8.1f} s)   native bf16 {s['native']:7d} ({s['native_s']:8.1f} s)",
+              file=sys.stderr)
 
 
 def _torch_ready(torch):

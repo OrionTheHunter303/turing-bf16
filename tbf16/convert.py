@@ -76,6 +76,13 @@ class TrainLinear(nn.Linear):
 _native_sdpa = F.scaled_dot_product_attention
 
 
+def _sdpa_routes(q, k, v) -> bool:
+    """Would _sdpa send this call to tbf16? (After autocast's cast, if any.)"""
+    ac = q.is_cuda and torch.is_autocast_enabled("cuda") and torch.get_autocast_dtype("cuda") == torch.bfloat16
+    return ((ac or q.dtype == k.dtype == v.dtype == torch.bfloat16) and q.is_cuda and q.dim() == 4
+            and q.shape[-1] <= 256 and q.shape[-2] >= MIN_QUERY_ROWS)
+
+
 def _sdpa(query, key, value, *args, **kwargs):  # torch's parameter names: callers pass them as keywords
     q, k, v = query, key, value
     if q.is_cuda and torch.is_autocast_enabled("cuda") and torch.get_autocast_dtype("cuda") == torch.bfloat16:

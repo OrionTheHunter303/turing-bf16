@@ -253,7 +253,7 @@ writes a one-line `.pth` file into this environment's site-packages. From then o
 program started with this Python calls `tbf16.enable()` by itself the moment torch first
 initialises CUDA. Before that nothing but a 100-line module is imported, so programs that
 never use the GPU are not slowed down, and on cards that are not Volta/Turing nothing is
-changed. `TBF16_AUTO=0` skips it for one process; `TBF16_AUTO_VERBOSE=1` prints what it did.
+changed. `TBF16_AUTO=0` skips it for one process; `TBF16_AUTO_VERBOSE=1` prints what it did. `TBF16_STATS=1` prints at exit how many calls were routed to fp16 and how many stayed native (`tbf16.stats()` returns the same from code); with `TBF16_PROFILE=1` it also times them, which slows the program.
 It is opt-in on purpose: a package should not change how torch computes just by being
 installed.
 
