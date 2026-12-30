@@ -598,3 +598,17 @@ IndexTTS-2 at `d9e41aa`, PyTorch 2.8.0+cu126, loaded as usual; for bf16 the GPT 
 | bf16 + `enable()` | 47.9 s | 7.5 GB |
 
 All twelve files transcribe word for word (Whisper large-v3-turbo). The GPT stage writes one token at a time (19,848 attention calls stayed native, 192 were routed), and the stage after it always runs in fp32, so there is little for the fork to convert.
+
+### VAEs in ComfyUI (V100S)
+
+Stock ComfyUI 0.47, no custom nodes: one picture encoded and decoded again (for the video VAEs the picture repeated as frames). ComfyUI's own choice on this card is fp16 for the Qwen-Image, FLUX.2 and Wan 2.1 VAEs and fp32 for the SDXL and LTX-2.5 video VAEs. `bf16 + autoload` is `--bf16-vae` with autoload on.
+
+| VAE, size | ComfyUI's choice | fp16 | plain bf16 | bf16 + autoload |
+|---|---|---|---|---|
+| SDXL, 1024x1536 | 2.5 s (fp32) | 1.5 s | 4.5 s | 2.0 s |
+| LTX-2.5 video, 768x512 x 33 | 7.0 s, 10.2 GB (fp32) | black frames | 11.0 s | 2.0 s, 6.1 GB |
+| LTX-2.5 video, 768x512 x 121 | 24.1 s (fp32) | | | 6.5 s |
+| LTX-2.5 video, 1280x704 x 121 | 55.3 s (fp32) | | | 14.3 s |
+| Wan 2.1, 832x480 x 33 | 6.5 s (fp16) | 6.5 s | 31.1 s | 7.0 s |
+
+Decoded frames differ from fp32 by 0.4 to 0.7 of 255 on average (largest single value 8). The LTX-2.5 video VAE is a model that fails in fp16 and works in bf16.
