@@ -486,8 +486,8 @@ was not written: it would have to beat cuBLAS (87 TFLOPS at 8192x3072x3072) to g
 
 Attention (tests.test_attention): fp16 SDPA 25-27 TFLOPS, tbf16 23-26 TFLOPS.
 Training ops (tests.test_autograd): linear fwd+bwd (8192, 6144, 2048) 8.1 -> 54.0 TFLOPS
-(6.65x); sdpa fwd+bwd causal H=16 S=4096 D=64 41.8 -> 9.0 ms, 4.80 -> 0.84 GB. No real
-fine-tune was run on Volta.
+(6.65x); sdpa fwd+bwd causal H=16 S=4096 D=64 41.8 -> 9.0 ms, 4.80 -> 0.84 GB. For a real
+fine-tune see "LoRA training, SDXL family" below.
 
 Qwen-Image-Edit 2511 (fp8mixed file, Lightning 4-step LoRA) in ComfyUI 0.47 with
 `--fp16-unet`, 832x1216, one reference picture, through the ComfyUI-Turing-BF16 extension

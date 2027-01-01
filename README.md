@@ -10,7 +10,8 @@ One line, no calibration, same accuracy as native bf16. Inference and training.
 > (`python -m tbf16 --autoload on`), and a fix for all-zero rows in the Triton fallback.
 > Upstream: [tech-cosmos/turing-bf16](https://github.com/tech-cosmos/turing-bf16). On a Tesla
 > V100S: large matmuls 9.1 → **69 TFLOPS (7.6x)**; Qwen-Image-Edit 2511 in ComfyUI
-> 19.2 → **5.1 s/step (3.8x)** against ComfyUI's fp32 fallback. See [Volta](#volta-tesla-v100).
+> 19.2 → **5.1 s/step (3.8x)** against ComfyUI's fp32 fallback. See [Volta](#volta-tesla-v100)
+> and the fork's sections at the end of [RESULTS.md](RESULTS.md).
 > For ComfyUI there is a ready extension: ComfyUI-Turing-BF16.
 
 ```python
@@ -34,7 +35,7 @@ Compared with running the same bf16 model in plain PyTorch:
 | UMT5-XXL text encoder (Wan's), 8 x 512 tokens | | 14.8 → **2.8 s (5.3x)** |
 | Training, matching loss curves | **1.5–2.6x** | linear/attention fwd+bwd **5.4–9.2x** |
 
-Full numbers, methods and negative results: [RESULTS.md](https://github.com/tech-cosmos/turing-bf16/blob/main/RESULTS.md).
+Full numbers, methods and negative results: [RESULTS.md](RESULTS.md).
 
 > Status: research code. Benchmarked on RTX 2080 Ti and Tesla T4 (sm_75) with torch 2.15 /
 > CUDA 13.2. The test suite also passes on an RTX A5000 and an A10G (Ampere, `force=True`), where
@@ -219,7 +220,24 @@ linear layers then run as quantize + cuBLAS fp16 GEMM + epilogue. Measured on a 
 - CUDA 13 dropped Volta. Use a CUDA 12 build of PyTorch (`--index-url
   https://download.pytorch.org/whl/cu126`) and, for the compiled kernels, a CUDA 12 toolkit.
   Without a compiler the Triton fallback gave the same Qwen-Image picture at the same speed.
-- Training on Volta passes the gradient tests; no real fine-tune has been run on it.
+- Training: an SDXL LoRA (kohya sd-scripts, 30 steps) ran at 7.61 s/step in plain bf16 and
+  4.17 s/step with `convert(unet, train=True)`, with the same loss step for step; fp16 AMP
+  took 1.67 s/step. Train mode does not convert convolutions yet, which is most of the rest.
+
+Unmodified programs on the same card with the [autoload](#no-code-at-all-autoload) switched on
+(no tbf16 code in them), against plain bf16 and against fp32:
+
+| | fp32 | plain bf16 | bf16 + autoload | fp16 |
+|---|---|---|---|---|
+| Qwen2.5-1.5B, read 8 x 1024 tokens | 2.64 s | 3.45 s | **0.67 s** | 0.63 s |
+| Flan-T5-XL, read 16 x 512 tokens | 2.81 s | 3.31 s | **1.03 s** | 1.33 s |
+| LTX-2.5 video VAE in ComfyUI, 1280x704 x 121 frames, encode + decode | 55.3 s | | **14.3 s** | black frames |
+| SDXL VAE in ComfyUI, 1024x1536 | 2.5 s | 4.5 s | **2.0 s** | 1.5 s |
+
+What it does not speed up: writing text one token at a time (too little work per call; about
+as fast as plain bf16, in one round 14% slower), and programs whose heavy part is not bf16.
+With `enable()` and the autoload a model's weights take about twice the card memory, because
+an fp16 copy is cached beside the bf16 original; `convert()` does not have that cost.
 
 ## The whole program at once: `tbf16.enable()`
 
@@ -299,7 +317,7 @@ To change the library itself, read [AGENTS.md](https://github.com/tech-cosmos/tu
   natively because they are just as fast.
 - **Training has more launch overhead than fp16 AMP.** The gap is largest at small batches on
   slow host CPUs.
-- **`patch()` doubles weight memory.** Prefer `convert()`.
+- **`patch()`, `enable()` and the autoload double weight memory** (an fp16 copy is cached beside the bf16 weights). Prefer `convert()` where you have the model in hand.
 - **The GeForce ceiling is half rate.** GeForce Turing runs fp16 with fp32 accumulation at half
   rate (~57 TFLOPS on a 2080 Ti). Data-center Turing (T4, Quadro) does not have this limit.
 
