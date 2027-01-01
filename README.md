@@ -12,7 +12,7 @@ One line, no calibration, same accuracy as native bf16. Inference and training.
 > V100S: large matmuls 9.1 → **69 TFLOPS (7.6x)**; Qwen-Image-Edit 2511 in ComfyUI
 > 19.2 → **5.1 s/step (3.8x)** against ComfyUI's fp32 fallback. See [Volta](#volta-tesla-v100)
 > and the fork's sections at the end of [RESULTS.md](RESULTS.md).
-> For ComfyUI there is a ready extension: ComfyUI-Turing-BF16.
+> For ComfyUI there is a ready extension: [ComfyUI-Turing-BF16](https://github.com/OrionTheHunter303/ComfyUI-Turing-BF16).
 
 ```python
 import tbf16
@@ -96,7 +96,7 @@ Requirements:
 
 ```bash
 pip install turing-bf16        # upstream release (Turing only)
-pip install .                  # this fork, from a clone (adds Volta)
+pip install git+https://github.com/OrionTheHunter303/turing-bf16@volta   # this fork (adds Volta)
 
 # nvcc matching your torch build, if you don't have a CUDA toolkit. For CUDA 13 builds of torch
 # (the PyPI default), pip wheels work; pin all three to torch's CUDA version:
@@ -260,7 +260,8 @@ native bf16, which needs no tensor cores. Calls that need gradients run natively
 `convert(model, train=True)` to train). `tbf16.disable()` undoes it.
 
 The model must compute in bf16. A program that picks fp32 by itself on these cards (ComfyUI
-does) has to be told to use bf16; for ComfyUI that is the ComfyUI-Turing-BF16 extension.
+does) has to be told to use bf16; for ComfyUI that is the
+[ComfyUI-Turing-BF16](https://github.com/OrionTheHunter303/ComfyUI-Turing-BF16) extension.
 
 ## No code at all: autoload
 
